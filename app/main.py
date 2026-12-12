@@ -21,7 +21,7 @@ class Answer(BaseModel):
 
 @app.get("/health")
 def health() -> dict[str, str]:
-    return {"status": "ok"}
+    return {"status": "okk"}
 
 
 @app.post("/ask")
