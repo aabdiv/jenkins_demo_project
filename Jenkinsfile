@@ -69,21 +69,56 @@ pipeline {
 
         stage('Build and Push') {
             steps {
-                // Шаг выполняется на узле Jenkins, с тем же workspace и доступом к DinD.
+                script {
+                    def sha = sh(script: 'git rev-parse --short=7 HEAD', returnStdout: true).trim()
+                    def buildTag = "${env.BUILD_NUMBER}-${sha}"
+                    env.IMAGE_TAG = params.IMAGE_VERSION ? "${params.IMAGE_VERSION}-${buildTag}" : buildTag
+                }
                 sh '''
-                    set -eu
-                    short_sha="$(git rev-parse --short=7 HEAD)"
-                    image_tag="${BUILD_NUMBER}-${short_sha}"
-                    if [ -n "${IMAGE_VERSION:-}" ]; then
-                        image_tag="${IMAGE_VERSION}-${image_tag}"
-                    fi
-                    image_ref="${REGISTRY_HOST}/demo-service:${image_tag}"
-
+                    image_ref="${REGISTRY_HOST}/demo-service:${IMAGE_TAG}"
                     docker build -t "$image_ref" .
                     docker push "$image_ref"
                 '''
             }
         }
+
+        stage('Deploy') {
+            steps {
+                input message: "Развернуть ${env.IMAGE_TAG} на deploy-lab?", ok: 'Развернуть'
+
+                withCredentials([
+                    sshUserPrivateKey(
+                        credentialsId: 'deploy-lab-ssh',
+                        keyFileVariable: 'SSH_KEY_FILE',
+                        usernameVariable: 'SSH_USER'
+                    ),
+                    file(
+                        credentialsId: 'deploy-lab-known-hosts',
+                        variable: 'SSH_KNOWN_HOSTS'
+                    )
+                ]) {
+                    sh '''
+                        printf '%s\\n' "$IMAGE_TAG" | ssh -p 54606 -i "$SSH_KEY_FILE" \
+                            -o BatchMode=yes \
+                            -o IdentitiesOnly=yes \
+                            -o StrictHostKeyChecking=yes \
+                            -o UserKnownHostsFile="$SSH_KNOWN_HOSTS" \
+                            "$SSH_USER@host.docker.internal" '
+                                set -eu
+                                IFS= read -r IMAGE_TAG
+                                export IMAGE_TAG
+
+                                cd "$HOME"
+                                docker compose pull
+                                docker compose up -d
+
+                                curl -fsS --retry 5 --retry-connrefused --retry-delay 1 \
+                                    --max-time 5 http://127.0.0.1:8081/health
+                            '
+                    '''
+                }
+            }
+}
     }
 
     post {

@@ -1,0 +1,5 @@
+services:
+  demo-service:
+    image: "127.0.0.1:5000/demo-service:${IMAGE_TAG:?Укажи тег образа}"
+    ports:
+      - "127.0.0.1:8081:8090"
