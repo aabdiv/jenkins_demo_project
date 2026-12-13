@@ -112,7 +112,7 @@ pipeline {
                                 docker compose pull
                                 docker compose up -d
 
-                                curl -fsS --retry 5 --retry-connrefused --retry-delay 1 \
+                                curl -fsS --retry 5 --retry-all-errors --retry-delay 1 \
                                     --max-time 5 http://127.0.0.1:8081/health
                             '
                     '''
