@@ -12,6 +12,8 @@ pipeline {
         booleanParam(name: 'RUN_LINT', defaultValue: true, description: 'Запускать линтер ruff')
         string(name: 'IMAGE_VERSION', defaultValue: '1.0.0-dev', trim: true,
                description: 'Необязательный префикс тега, например 1.0.0-dev')
+        string(name: 'IMAGE_TAG', defaultValue: '', trim: true,
+            description: 'Тег готового образа. Пустое поле запускает обычную сборку.')
     }
 
     environment {
@@ -21,6 +23,10 @@ pipeline {
 
     stages {
         stage('Python CI') {
+            when {
+                beforeAgent true
+                expression { !params.IMAGE_TAG }
+            }
             agent {
                 docker {
                     image 'python:3.12-slim'
@@ -61,6 +67,11 @@ pipeline {
                             steps {
                                 sh '.tools/bin/uv run --locked pytest -v --junitxml=reports/junit.xml'
                             }
+                            post {
+                                always {
+                                    junit testResults: 'reports/junit.xml', allowEmptyResults: true
+                                }
+                            }
                         }
                     }
                 }
@@ -68,14 +79,18 @@ pipeline {
         }
 
         stage('Build and Push') {
+            when {
+                beforeAgent true
+                expression { !params.IMAGE_TAG }
+            }
             steps {
                 script {
                     def sha = sh(script: 'git rev-parse --short=7 HEAD', returnStdout: true).trim()
                     def buildTag = "${env.BUILD_NUMBER}-${sha}"
-                    env.IMAGE_TAG = params.IMAGE_VERSION ? "${params.IMAGE_VERSION}-${buildTag}" : buildTag
+                    env.DEPLOY_IMAGE_TAG = params.IMAGE_VERSION ? "${params.IMAGE_VERSION}-${buildTag}" : buildTag
                 }
                 sh '''
-                    image_ref="${REGISTRY_HOST}/demo-service:${IMAGE_TAG}"
+                    image_ref="${REGISTRY_HOST}/demo-service:${DEPLOY_IMAGE_TAG}"
                     docker build -t "$image_ref" .
                     docker push "$image_ref"
                 '''
@@ -84,7 +99,10 @@ pipeline {
 
         stage('Deploy') {
             steps {
-                input message: "Развернуть ${env.IMAGE_TAG} на deploy-lab?", ok: 'Развернуть'
+                script {
+                    env.DEPLOY_IMAGE_TAG = params.IMAGE_TAG ?: env.DEPLOY_IMAGE_TAG
+                }
+                input message: "Развернуть ${env.DEPLOY_IMAGE_TAG} на deploy-lab?", ok: 'Развернуть'
 
                 withCredentials([
                     sshUserPrivateKey(
@@ -98,7 +116,7 @@ pipeline {
                     )
                 ]) {
                     sh '''
-                        printf '%s\\n' "$IMAGE_TAG" | ssh -p 54606 -i "$SSH_KEY_FILE" \
+                        printf '%s\\n' "$DEPLOY_IMAGE_TAG" | ssh -p 54606 -i "$SSH_KEY_FILE" \
                             -o BatchMode=yes \
                             -o IdentitiesOnly=yes \
                             -o StrictHostKeyChecking=yes \
@@ -122,9 +140,6 @@ pipeline {
     }
 
     post {
-        always {
-            junit testResults: 'reports/junit.xml', allowEmptyResults: true
-        }
         failure {
             mail to: "${env.NOTIFY_TO}",
                  subject: "Упала сборка ${currentBuild.fullDisplayName}",
